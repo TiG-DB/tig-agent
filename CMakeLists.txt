@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 project(
   tig-agent
-  VERSION 0.4.0
+  VERSION 0.5.0
   DESCRIPTION "Records a machine's timeline into a TiG repository"
   LANGUAGES C
 )
