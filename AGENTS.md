@@ -1,7 +1,6 @@
 # AGENTS.md
 
-`tig-agent` is the Linux collector for TiG (Timeline in Git). It records a machine's state, events and telemetry
-in a local repository using `libtig`. The `tig-agentd` systemd service runs `tig-agent daemon`.
+See README.md for 
 
 ## Spec
 
@@ -61,3 +60,9 @@ as the feature or fix. Check the result with `build/tig-agent version`.
 `.github/workflows/build.yml` appends the run number and short commit hash. Each successful push to `main`
 publishes a Debian package with a signed checksum. The updater uses `tig-agent status` as a health check
 and can roll back to the previous package. Keep status files readable across upgrades and rollbacks.
+
+## Commits
+
+This is a core example implementation of the TiG specification. Code should be unambiguous, clear and simple to understand.
+
+Do not add agent attributions.
