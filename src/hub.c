@@ -87,9 +87,12 @@ int agent_hub_load(const agent_config *config, agent_hub_link *link) {
       snprintf(link->entity, sizeof(link->entity), "%s", line + 7);
     } else if (strncmp(line, "account=", 8) == 0) {
       snprintf(link->account, sizeof(link->account), "%s", line + 8);
+    } else if (strcmp(line, "pending=1") == 0) {
+      link->pending = 1;
     }
   }
-  if (!agent_notary_url_ok(link->url) || !agent_hub_id_ok(link->entity, "e_") || !agent_hub_id_ok(link->account, "a_")) {
+  if (!agent_notary_url_ok(link->url) || !agent_hub_id_ok(link->account, "a_") ||
+      ((!link->pending || link->entity[0] != '\0') && !agent_hub_id_ok(link->entity, "e_"))) {
     agent_log_error("%s is not a link to a hub; run tig-agent unlink, then link again", path);
     return -1;
   }
@@ -107,7 +110,8 @@ static int agent_hub_save(const agent_config *config, const agent_hub_link *link
     return -1;
   }
   snprintf(temporary, sizeof(temporary), "%s.new", path);
-  snprintf(text, sizeof(text), "url=%s\nentity=%s\naccount=%s\n", link->url, link->entity, link->account);
+  snprintf(text, sizeof(text), "url=%s\nentity=%s\naccount=%s\n%s", link->url, link->entity, link->account,
+           link->pending ? "pending=1\n" : "");
   if (agent_write_file(temporary, text, 0) != 0) {
     return -1;
   }
@@ -539,14 +543,39 @@ static int agent_hub_create_entity(const char *directory, const char *url, const
   return result;
 }
 
+/* Called under the agent lock, together with the change to hub/link. */
 static void agent_hub_reset_status(const agent_config *config) {
   agent_status status;
-  int lock = agent_lock(config);
 
   agent_status_load(config, &status);
   memset(&status.hub, 0, sizeof(status.hub));
   agent_status_save(config, &status);
+}
+
+static int agent_hub_store_link(const agent_config *config, const agent_hub_link *link) {
+  int result;
+  int lock = agent_lock(config);
+
+  if (lock < 0) {
+    return -1;
+  }
+  if (!link->pending) {
+    /* An unlink while the hub was creating the repository cancels the pending link. */
+    agent_hub_link saved;
+
+    if (agent_hub_load(config, &saved) != 1 || !saved.pending || strcmp(saved.url, link->url) != 0 ||
+        strcmp(saved.account, link->account) != 0) {
+      agent_unlock(lock);
+      agent_log_error("the pending link to %s has changed", link->url);
+      return -1;
+    }
+  }
+  result = agent_hub_save(config, link);
+  if (result == 0) {
+    agent_hub_reset_status(config);
+  }
   agent_unlock(lock);
+  return result;
 }
 
 static long agent_commit_count(const agent_config *config) {
@@ -586,9 +615,8 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
   agent_hub_link link;
   agent_device device;
   int linked;
-  int keep_entity = 0;
+  int enrol = 1;
   long commits;
-  int result;
 
   if (snprintf(url, sizeof(url), "%s", url_argument != 0 ? url_argument : AGENT_DEFAULT_HUB) >= (int)sizeof(url)) {
     fprintf(stderr, "tig-agent: the hub's address is too long\n");
@@ -613,6 +641,9 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
   if (linked < 0) {
     return AGENT_EXIT_ERROR;
   }
+  if (linked && link.pending && url_argument == 0) {
+    snprintf(url, sizeof(url), "%s", link.url);
+  }
   if (linked && strcmp(link.url, url) != 0) {
     fprintf(stderr, "tig-agent: this machine is linked to the hub at %s; run tig-agent unlink first\n", link.url);
     return AGENT_EXIT_ERROR;
@@ -620,64 +651,65 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
   if (linked) {
     switch (agent_hub_token(directory, &device, url, "api", 0, token, sizeof(token), reason, sizeof(reason))) {
       case AGENT_HUB_OK:
+        if (link.pending) {
+          enrol = 0;
+          break;
+        }
         agent_hub_page_url(&link, page, sizeof(page));
         printf("This machine is already linked to %s:\n\n  %s\n", url, page);
         return AGENT_EXIT_OK;
       case AGENT_HUB_NOT_ENROLLED:
         /* its key was removed from the account: link it again, and keep its repository if the account still has it */
-        keep_entity = 1;
         break;
       default:
         fprintf(stderr, "tig-agent: cannot check the link to %s: %s\n", url, reason);
         return AGENT_EXIT_ERROR;
     }
   } else {
-    memset(&link, 0, sizeof(link));
     snprintf(link.url, sizeof(link.url), "%s", url);
   }
 
-  if (agent_hub_enrol(directory, &device, url, name, link.account, sizeof(link.account)) != 0) {
-    return AGENT_EXIT_ERROR;
-  }
-  printf("\nLinked this machine to %s as \"%s\" (%s).\n", url, name, device.fingerprint);
+  if (enrol) {
+    if (agent_hub_enrol(directory, &device, url, name, link.account, sizeof(link.account)) != 0) {
+      return AGENT_EXIT_ERROR;
+    }
+    /* Approval has already enrolled the key. Keep enough to resume or unlink even if the next request fails. */
+    link.pending = 1;
+    if (agent_hub_store_link(config, &link) != 0) {
+      fprintf(stderr, "tig-agent: cannot save the enrolment. Remove this machine's key at %s/settings/keys\n", url);
+      return AGENT_EXIT_ERROR;
+    }
+    printf("\nEnrolled this machine on %s as \"%s\" (%s).\n", url, name, device.fingerprint);
 
-  if (agent_hub_token(directory, &device, url, "api", 0, token, sizeof(token), reason, sizeof(reason)) != AGENT_HUB_OK) {
-    fprintf(stderr, "tig-agent: cannot get a token from the hub: %s\n", reason);
-    return AGENT_EXIT_ERROR;
+    if (agent_hub_token(directory, &device, url, "api", 0, token, sizeof(token), reason, sizeof(reason)) != AGENT_HUB_OK) {
+      fprintf(stderr, "tig-agent: cannot get a token from the hub: %s\n", reason);
+      goto pending;
+    }
   }
-  if (keep_entity) {
+  if (link.entity[0] != '\0') {
     int has = agent_hub_has_entity(directory, url, token, link.entity);
 
     if (has < 0) {
-      return AGENT_EXIT_ERROR;
+      goto pending;
     }
     if (has) {
       printf("Pushing to its repository there, as before.\n");
     } else {
       printf("The account has no repository %s, so a new one is made.\n", link.entity);
-      keep_entity = 0;
+      link.entity[0] = '\0';
     }
   }
-  if (!keep_entity) {
+  if (link.entity[0] == '\0') {
     if (agent_hub_create_entity(directory, url, token, name, link.entity, sizeof(link.entity)) != 0) {
-      return AGENT_EXIT_ERROR;
+      goto pending;
     }
     printf("Made the repository \"%s\" on the hub.\n", name);
   }
 
-  {
-    int lock = agent_lock(config);
-
-    if (lock < 0) {
-      return AGENT_EXIT_ERROR;
-    }
-    result = agent_hub_save(config, &link);
-    agent_unlock(lock);
-    if (result != 0) {
-      return AGENT_EXIT_ERROR;
-    }
+  link.pending = 0;
+  if (agent_hub_store_link(config, &link) != 0) {
+    return AGENT_EXIT_ERROR;
   }
-  agent_hub_reset_status(config);
 
   commits = agent_commit_count(config);
   if (commits > 0) {
@@ -686,7 +718,8 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
     printf("Pushing...\n");
   }
   fflush(stdout);
-  agent_sync(config, 1);
+  /* Only an explicit push resumes a rejected remote. The new hub has a fresh status. */
+  agent_sync(config, 0);
 
   agent_hub_page_url(&link, page, sizeof(page));
   {
@@ -694,9 +727,10 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
 
     agent_status_load(config, &status);
     if (strcmp(status.hub.result, "ok") == 0) {
-      printf("\nDone. The repository is at\n\n  %s\n\ntig-agentd pushes there from now on, as well as to any remote in "
-             "its configuration.\n",
-             page);
+      printf("\nDone. The repository is at\n\n  %s\n\ntig-agentd pushes there from now on.\n", page);
+      if (strcmp(status.remote.result, "rejected") == 0) {
+        printf("The configured remote is still paused. Run tig-agent push once the rejection is resolved.\n");
+      }
       return AGENT_EXIT_OK;
     }
     printf("\nThe link is made, but the first push %s: %s\n"
@@ -705,6 +739,10 @@ int agent_hub_link_command(const agent_config *config, const char *url_argument)
            status.hub.reason[0] != '\0' ? status.hub.reason : "see the log above", page);
     return strcmp(status.hub.result, "rejected") == 0 ? AGENT_EXIT_PUSH_REJECTED : AGENT_EXIT_ERROR;
   }
+
+pending:
+  fprintf(stderr, "tig-agent: linking is pending. Run tig-agent link to resume or tig-agent unlink to remove the key.\n");
+  return AGENT_EXIT_ERROR;
 }
 
 /* the fingerprint as a path segment: SHA256:ab/c+d= has / and + */
@@ -785,16 +823,22 @@ int agent_hub_unlink_command(const agent_config *config) {
     agent_unlock(lock);
     return AGENT_EXIT_ERROR;
   }
-  agent_set_git_remote(repository, "hub", "");
-  agent_unlock(lock);
+  if (linked < 0 || !link.pending || link.entity[0] != '\0') {
+    agent_set_git_remote(repository, "hub", "");
+  }
   agent_hub_reset_status(config);
+  agent_unlock(lock);
 
   if (linked < 0) {
     printf("Removed the link to the hub, which could not be read.\n");
     return AGENT_EXIT_OK;
   }
-  agent_hub_page_url(&link, page, sizeof(page));
-  printf("Unlinked this machine from %s. Its repository stays on the hub, at\n\n  %s\n", link.url, page);
+  if (link.pending) {
+    printf("Cancelled the pending link to %s.\n", link.url);
+  } else {
+    agent_hub_page_url(&link, page, sizeof(page));
+    printf("Unlinked this machine from %s. Its repository stays on the hub, at\n\n  %s\n", link.url, page);
+  }
   if (!key_removed) {
     printf("\nThe hub could not be asked to remove this machine's key (%s). Remove it from the account at\n\n"
            "  %s/settings/keys\n",
@@ -817,7 +861,7 @@ agent_push_result agent_hub_push(const agent_config *config, char *reason, size_
   int linked = agent_hub_load(config, &link);
 
   reason[0] = '\0';
-  if (linked == 0) {
+  if (linked == 0 || (linked > 0 && link.pending)) {
     return AGENT_PUSH_SKIPPED;
   }
   if (linked < 0) {

@@ -9,6 +9,7 @@ password. It checks requests the way the hub does, but not commits' signatures. 
 changes while it runs, and what it checks afterwards:
   decision      what the person does at /link: approve (the default), deny or expire. The first poll of each code is
                 always authorization_pending.
+  rate-limit    refuse requests to the named API path with 429
   git-mode      what a push meets: ok (the default), reject (the push checks fail), error (they can't run) or busy (503)
   offset        seconds the hub's clock is ahead of this machine's, 0 if the file is missing
   enrolled      one line per enrolled key: its fingerprint and account
@@ -154,6 +155,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.body() if method in ("POST", "PUT", "PATCH") else b""
         path = urllib.parse.urlsplit(self.path).path
 
+        if path == read(directory, "rate-limit", ""):
+            return self.error(429, "rate_limited", "Try again later.", [("Retry-After", "1")])
         if path.startswith("/git/"):
             return self.git(method, body)
         if method == "POST" and path == "/api/v1/device/code":

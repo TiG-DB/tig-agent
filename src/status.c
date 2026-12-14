@@ -201,7 +201,9 @@ int agent_status_print(const agent_config *config) {
   if (config->remote[0] != '\0') {
     agent_print_push("push result", "push reason", &status.remote);
   }
-  if (linked > 0) {
+  if (linked > 0 && link.pending) {
+    printf("%-14s%s (pending, run tig-agent link to resume or tig-agent unlink to cancel)\n", "hub", link.url);
+  } else if (linked > 0) {
     char page[512];
 
     agent_hub_page_url(&link, page, sizeof(page));

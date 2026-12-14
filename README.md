@@ -40,6 +40,8 @@ sudo -u tig tig-agent link
 It shows an address and a code to approve on any phone or computer. It then makes the repository on the hub and
 pushes the whole history. The default is `https://hub.tigdb.org`; for another hub, give its address, as in
 `tig-agent link https://hub.example.com`. The hub takes the device key, so there is no deploy key to add.
+If setup fails after approval, `tig-agent status` shows a pending link. Run `tig-agent link` to resume on the same hub
+or `tig-agent unlink` to cancel and remove the key. The agent waits until setup finishes before pushing to the hub.
 `tig-agent unlink` stops pushing there and takes this machine's key off the account. The repository stays on the hub.
 
 To push to another Git remote, add the deploy key shown by `sudo -u tig tig-agent status` to an empty repository

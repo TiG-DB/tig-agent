@@ -241,9 +241,10 @@ typedef struct agent_hub_link {
   char url[256];    /* e.g. https://hub.tigdb.org, with no trailing slash */
   char entity[64];  /* e_ and 26 Crockford base32 characters */
   char account[64]; /* a_ and 26 Crockford base32 characters */
+  int pending;      /* key enrolled, repository not yet created or confirmed */
 } agent_hub_link;
 
-/* 1 if this device is linked to a hub, 0 if it isn't, -1 if the link can't be read */
+/* 1 for a saved link (including pending), 0 for none, -1 if the link can't be read */
 int  agent_hub_load(const agent_config *config, agent_hub_link *link);
 int  agent_hub_git_url(const agent_hub_link *link, char *out, size_t out_size);
 int  agent_hub_page_url(const agent_hub_link *link, char *out, size_t out_size);
