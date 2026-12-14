@@ -2,7 +2,7 @@
 
 Linux collector for [TiG](https://github.com/TiG-DB/tig-docs), built on
 [libtig](https://github.com/TiG-DB/tig-lib). Records device state, changes and
-telemetry in a local repository, with optional Git push and TiG Notary timestamps.
+telemetry in a local repository, with optional pushing to a TiG hub or any Git remote, and TiG Notary timestamps.
 Runs as the `tig-agentd` systemd service.
 
 See the [whitepaper](https://github.com/TiG-DB/tig-docs/blob/main/WHITEPAPER.md)
@@ -27,8 +27,25 @@ The service starts recording locally in `/var/lib/tig/repository`. It runs as
 user `tig`; keys and status are also kept under `/var/lib/tig`. Package removal
 keeps the repository.
 
-To push, add the deploy key shown by `sudo -u tig tig-agent status` to an empty
-Git remote with write access. Set `remote` in `/etc/tig-agent/agent.conf`, then:
+## Pushing
+
+The repository can be pushed to a TiG hub, to any Git remote, or to both.
+
+To push to a TiG hub, link this machine to your account there:
+
+```sh
+sudo -u tig tig-agent link
+```
+
+It shows an address and a code to approve on any phone or computer. It then makes the repository on the hub and
+pushes the whole history. The default is `https://hub.tigdb.org`; for another hub, give its address, as in
+`tig-agent link https://hub.example.com`. The hub takes the device key, so there is no deploy key to add.
+If setup fails after approval, `tig-agent status` shows a pending link. Run `tig-agent link` to resume on the same hub
+or `tig-agent unlink` to cancel and remove the key. The agent waits until setup finishes before pushing to the hub.
+`tig-agent unlink` stops pushing there and takes this machine's key off the account. The repository stays on the hub.
+
+To push to another Git remote, add the deploy key shown by `sudo -u tig tig-agent status` to an empty repository
+with write access. Set `remote` in `/etc/tig-agent/agent.conf`, then:
 
 ```sh
 sudo systemctl restart tig-agentd
@@ -36,8 +53,10 @@ sudo -u tig tig-agent status
 journalctl -u tig-agentd -f
 ```
 
-Pushes are fast-forward only. A rejected push pauses automatic pushing; resolve
-the divergence, then retry with `sudo -u tig tig-agent push`.
+Each destination is pushed separately, fast-forward only. A rejected push pauses pushing to that destination,
+and the other carries on; `status` shows why. Resolve it, then retry with `sudo -u tig tig-agent push`.
+
+To move from a Git host to a hub, link the machine, then clear `remote` once the hub has the repository.
 
 ## Configuration
 
@@ -53,7 +72,7 @@ Docker Compose collection is optional (`docker_host`). Use a read-only socket
 proxy; see the configuration comments for access requirements. Docker Hub
 version lookups are separately enabled with `docker_versions = hub`.
 
-Manual commands: `init`, `collect`, `commit`, `push`, `status`, `daemon`.
+Manual commands: `init`, `collect`, `commit`, `push`, `link`, `unlink`, `status`, `daemon`.
 Run `tig-agent --help` for usage. Exit codes: 1 for errors, 2 for usage errors,
 3 for a rejected push.
 

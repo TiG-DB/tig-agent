@@ -13,10 +13,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifndef TIG_AGENT_VERSION
-#define TIG_AGENT_VERSION "0.0.0"
-#endif
-
 #define AGENT_NOTARY_TIMEOUT 30
 #define AGENT_KEYS_TIMEOUT 20
 #define AGENT_GIT_TIMEOUT 30
@@ -26,7 +22,6 @@
 #define AGENT_SIGNATURE_END "-----END SSH SIGNATURE-----\n"
 #define AGENT_TAG_PREFIX "tig/sig/"
 #define AGENT_TAG_TIME_LENGTH 16 /* 20261020T140000Z */
-#define AGENT_USER_AGENT "tig-agent/" TIG_AGENT_VERSION
 #define AGENT_PUBLISHED_KEYS "/.well-known/tig-public-key"
 
 /* a URL that goes to curl as an argument, never through a shell, with no credentials in it */
@@ -264,63 +259,24 @@ int agent_notary_check_tag(const char *tag, const char *commit, const char *issu
 
 /* Everything one request leaves on disk, in the agent's notary directory, which only the agent can read */
 typedef struct agent_notary_files {
-  char base[AGENT_PATH_MAX]; /* the request, which ssh-keygen signs */
-  char signature[AGENT_PATH_MAX + 16];
-  char body[AGENT_PATH_MAX + 16];
-  char headers[AGENT_PATH_MAX + 16];
-  char reply[AGENT_PATH_MAX + 16];
+  agent_http_files http;
   char tag[AGENT_PATH_MAX + 16];
   char download[AGENT_PATH_MAX + 16];
 } agent_notary_files;
 
 static int agent_files_open(agent_notary_files *files, const char *directory) {
-  int descriptor;
-
-  if (snprintf(files->base, sizeof(files->base), "%s/sign-XXXXXX", directory) >= (int)sizeof(files->base)) {
+  if (agent_http_files_open(&files->http, directory) != 0) {
     return -1;
   }
-  descriptor = mkstemp(files->base);
-  if (descriptor < 0) {
-    agent_log_error("%s: %s", files->base, strerror(errno));
-    return -1;
-  }
-  close(descriptor);
-  snprintf(files->signature, sizeof(files->signature), "%s.sig", files->base);
-  snprintf(files->body, sizeof(files->body), "%s.body", files->base);
-  snprintf(files->headers, sizeof(files->headers), "%s.headers", files->base);
-  snprintf(files->reply, sizeof(files->reply), "%s.reply", files->base);
-  snprintf(files->tag, sizeof(files->tag), "%s.tag", files->base);
-  snprintf(files->download, sizeof(files->download), "%s.download", files->base);
+  snprintf(files->tag, sizeof(files->tag), "%s.tag", files->http.base);
+  snprintf(files->download, sizeof(files->download), "%s.download", files->http.base);
   return 0;
 }
 
 static void agent_files_remove(const agent_notary_files *files) {
-  unlink(files->base);
-  unlink(files->signature);
-  unlink(files->body);
-  unlink(files->headers);
-  unlink(files->reply);
+  agent_http_files_remove(&files->http);
   unlink(files->tag);
   unlink(files->download);
-}
-
-static int agent_write_file(const char *path, const char *first, const char *second) {
-  FILE *file = fopen(path, "wb");
-  size_t first_length = strlen(first);
-  size_t second_length = second != 0 ? strlen(second) : 0;
-  int failed;
-
-  if (file == 0) {
-    agent_log_error("%s: %s", path, strerror(errno));
-    return -1;
-  }
-  failed = fwrite(first, 1, first_length, file) != first_length ||
-           (second_length > 0 && fwrite(second, 1, second_length, file) != second_length);
-  if (fclose(file) != 0 || failed) {
-    agent_log_error("%s: %s", path, strerror(errno));
-    return -1;
-  }
-  return 0;
 }
 
 static void agent_trim(char *text) {
@@ -331,83 +287,25 @@ static void agent_trim(char *text) {
   }
 }
 
-/* the value of the last header with this name (which includes its colon), e.g. "date:"; empty if there is none */
-static void agent_header(const char *path, const char *name, char *value, size_t value_size) {
-  char line[512];
-  FILE *file = fopen(path, "r");
-  size_t length = strlen(name);
-
-  value[0] = '\0';
-  if (file == 0) {
-    return;
-  }
-  while (fgets(line, sizeof(line), file) != 0) {
-    if (strncasecmp(line, name, length) == 0) {
-      char *text = line + length;
-
-      while (*text == ' ' || *text == '\t') {
-        ++text;
-      }
-      agent_trim(text);
-      snprintf(value, value_size, "%s", text);
-    }
-  }
-  fclose(file);
-}
-
-/* POSTs one signed request. The HTTP status goes in *status; the body of the reply is in files->reply */
+/* POSTs one signed request. The HTTP status goes in *status; the body of the reply is in files->http.reply */
 static int agent_notary_post(const agent_config *config, const agent_device *device, const char *commit,
                              int64_t seconds, const agent_notary_files *files, long *status) {
   char time_text[32];
   char request[1024];
-  char signature[2048];
-  char output[1024];
+  char error[1024];
   char url[600];
-  char body_argument[AGENT_PATH_MAX + 16];
   size_t url_length;
-  const char *sign_argv[] = {"ssh-keygen", "-q", "-Y", "sign", "-n", "tig-notary", "-f", device->key_path, files->base, 0};
-  const char *post_argv[] = {"curl",
-                             "-sS",
-                             "--proto",
-                             "=http,https",
-                             "--max-time",
-                             "30",
-                             "-A",
-                             AGENT_USER_AGENT,
-                             "-H",
-                             "Content-Type: text/plain",
-                             "-D",
-                             files->headers,
-                             "-o",
-                             files->reply,
-                             "-w",
-                             "%{http_code}",
-                             "--data-binary",
-                             body_argument,
-                             url,
-                             0};
-  char *end;
 
   agent_format_time(seconds * 1000, time_text, sizeof(time_text));
   if (snprintf(request, sizeof(request), "TiG-Sign-Request: 1\nObject: %s\nTime: %s\nKey: %s\n", commit, time_text,
-               device->public_key) >= (int)sizeof(request) ||
-      agent_write_file(files->base, request, 0) != 0) {
+               device->public_key) >= (int)sizeof(request)) {
     return -1;
   }
-
   /* the signature covers every byte of the request, in the notary's namespace */
-  unlink(files->signature);
-  if (agent_run(sign_argv, 0, output, sizeof(output), 30) != 0) {
-    agent_log_error("ssh-keygen -Y sign failed: %s", output);
-    return -1;
-  }
-  if (agent_read_file(files->signature, signature, sizeof(signature)) <= 0 ||
-      agent_write_file(files->body, request, signature) != 0) {
-    agent_log_error("%s: no signature written", files->signature);
+  if (agent_sign_request(device->key_path, "tig-notary", &files->http, request) != 0) {
     return -1;
   }
 
-  snprintf(body_argument, sizeof(body_argument), "@%s", files->body);
   url_length = strlen(config->notary);
   while (url_length > 0 && config->notary[url_length - 1] == '/') {
     --url_length;
@@ -416,16 +314,8 @@ static int agent_notary_post(const agent_config *config, const agent_device *dev
     return -1;
   }
 
-  unlink(files->headers);
-  unlink(files->reply);
-  if (agent_run(post_argv, 0, output, sizeof(output), AGENT_NOTARY_TIMEOUT + 10) != 0) {
-    agent_trim(output);
-    agent_log_warning("cannot reach the notary at %s: %s", config->notary, output);
-    return -1;
-  }
-  *status = strtol(output, &end, 10);
-  if (end == output || *status < 100 || *status > 599) {
-    agent_log_warning("the notary at %s gave no HTTP status: %s", config->notary, output);
+  if (agent_http("POST", url, "text/plain", 1, 0, &files->http, AGENT_NOTARY_TIMEOUT, status, error, sizeof(error)) != 0) {
+    agent_log_warning("cannot reach the notary at %s: %s", config->notary, error);
     return -1;
   }
   return 0;
@@ -446,7 +336,7 @@ static int agent_notary_request_tag(const agent_config *config, const agent_devi
     if (agent_notary_post(config, device, commit, seconds, files, &status) != 0) {
       return -1;
     }
-    length = agent_read_file(files->reply, tag, tag_size);
+    length = agent_read_file(files->http.reply, tag, tag_size);
     if (length < 0) {
       /* curl writes no file for an empty reply */
       tag[0] = '\0';
@@ -461,7 +351,7 @@ static int agent_notary_request_tag(const agent_config *config, const agent_devi
       char date[64];
       int64_t notary_time;
 
-      agent_header(files->headers, "date:", date, sizeof(date));
+      agent_http_header(files->http.headers, "date:", date, sizeof(date));
       notary_time = agent_http_date(date);
       if (notary_time < 0) {
         agent_log_warning("the notary says the clock is out, but sent no usable Date: %s", message);
@@ -475,7 +365,7 @@ static int agent_notary_request_tag(const agent_config *config, const agent_devi
     if (status == 429) {
       char wait[32];
 
-      agent_header(files->headers, "retry-after:", wait, sizeof(wait));
+      agent_http_header(files->http.headers, "retry-after:", wait, sizeof(wait));
       agent_log_warning("the notary is rate limiting this device, so signing waits (retry after %s seconds)",
                         wait[0] != '\0' ? wait : "?");
     } else {

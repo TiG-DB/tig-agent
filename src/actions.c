@@ -110,13 +110,30 @@ int agent_commit(const agent_config *config) {
   return result;
 }
 
-/* commits, has TiG Notary sign the commit, then pushes; a rejected push pauses pushing until retry_rejected is set,
-   e.g. by a manual push. A commit the notary can't sign now is signed at the next sync, and is pushed without one. */
+/* records one destination's push in its status; a destination that isn't configured is "skipped" */
+static void agent_record_push(agent_push_status *status, agent_push_result pushed, const char *reason) {
+  if (pushed != AGENT_PUSH_SKIPPED) {
+    status->last_attempt = (int64_t)time(0);
+  }
+  if (pushed == AGENT_PUSH_OK) {
+    status->last_push = status->last_attempt;
+  }
+  strcpy(status->result, agent_push_results[pushed]);
+  snprintf(status->reason, sizeof(status->reason), "%s", pushed == AGENT_PUSH_OK ? "" : reason);
+}
+
+/* commits, has TiG Notary sign the commit, then pushes to each destination: the configured remote and the linked hub.
+   Each is pushed on its own, so one that is down or has rejected a push doesn't hold up the other. A rejected push pauses
+   pushing to that destination until retry_rejected is set, e.g. by a manual push. A commit the notary can't sign now is
+   signed at the next sync, and is pushed without one. */
 int agent_sync(const agent_config *config, int retry_rejected) {
   agent_status status;
-  agent_push_result pushed;
   agent_sign_result signed_result;
+  agent_push_status *destinations[2];
+  int rejected = 0;
+  int failed = 0;
   int lock = agent_lock(config);
+  int i;
 
   if (lock < 0) {
     return AGENT_EXIT_ERROR;
@@ -127,35 +144,35 @@ int agent_sync(const agent_config *config, int retry_rejected) {
   }
 
   agent_status_load(config, &status);
-  if (!retry_rejected && strcmp(status.last_push_result, "rejected") == 0) {
-    agent_unlock(lock);
-    return AGENT_EXIT_PUSH_REJECTED;
-  }
-
   signed_result = agent_notary_sign(config);
   if (signed_result == AGENT_SIGN_OK) {
     status.last_sign = (int64_t)time(0);
   }
   strcpy(status.last_sign_result, agent_sign_results[signed_result]);
 
-  pushed = agent_push(config);
-  if (pushed != AGENT_PUSH_SKIPPED) {
-    status.last_push_attempt = (int64_t)time(0);
+  destinations[0] = &status.remote;
+  destinations[1] = &status.hub;
+  for (i = 0; i < 2; ++i) {
+    char reason[AGENT_REASON_MAX];
+    agent_push_result pushed;
+
+    if (!retry_rejected && strcmp(destinations[i]->result, "rejected") == 0) {
+      /* paused: the remote and the hub may still be configured, but nothing is sent until someone resolves it */
+      if ((i == 0 && config->remote[0] != '\0') || i == 1) {
+        rejected = 1;
+        continue;
+      }
+    }
+    pushed = i == 0 ? agent_push(config, reason, sizeof(reason)) : agent_hub_push(config, reason, sizeof(reason));
+    agent_record_push(destinations[i], pushed, reason);
+    rejected |= pushed == AGENT_PUSH_REJECTED;
+    failed |= pushed == AGENT_PUSH_FAILED;
   }
-  if (pushed == AGENT_PUSH_OK) {
-    status.last_push = status.last_push_attempt;
-  }
-  strcpy(status.last_push_result, agent_push_results[pushed]);
   agent_status_save(config, &status);
 
   agent_unlock(lock);
-  switch (pushed) {
-    case AGENT_PUSH_OK:
-    case AGENT_PUSH_SKIPPED:
-      return AGENT_EXIT_OK;
-    case AGENT_PUSH_REJECTED:
-      return AGENT_EXIT_PUSH_REJECTED;
-    default:
-      return AGENT_EXIT_ERROR;
+  if (rejected) {
+    return AGENT_EXIT_PUSH_REJECTED;
   }
+  return failed ? AGENT_EXIT_ERROR : AGENT_EXIT_OK;
 }

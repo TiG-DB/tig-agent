@@ -8,6 +8,12 @@
 
 #define AGENT_PATH_MAX 4096
 #define AGENT_DEFAULT_CONFIG "/etc/tig-agent/agent.conf"
+#define AGENT_DEFAULT_HUB "https://hub.tigdb.org"
+
+#ifndef TIG_AGENT_VERSION
+#define TIG_AGENT_VERSION "0.0.0"
+#endif
+#define AGENT_USER_AGENT "tig-agent/" TIG_AGENT_VERSION
 
 /* process exit codes */
 enum {
@@ -35,13 +41,21 @@ typedef struct agent_config {
 
 #define AGENT_BOOT_ID_MAX 64
 
+#define AGENT_REASON_MAX 256
+
 /* all times are UNIX seconds, 0 if never */
+typedef struct agent_push_status {
+  int64_t last_attempt;
+  int64_t last_push;
+  char result[16];               /* ok, failed, rejected or skipped */
+  char reason[AGENT_REASON_MAX]; /* why the last push failed or was rejected; empty if it didn't */
+} agent_push_status;
+
 typedef struct agent_status {
   int64_t last_sample;
   int64_t last_commit;
-  int64_t last_push_attempt;
-  int64_t last_push;
-  char last_push_result[16]; /* ok, failed, rejected or skipped */
+  agent_push_status remote;  /* the Git remote in the configuration */
+  agent_push_status hub;     /* the TiG hub this device is linked to */
   int64_t last_sign;         /* when TiG Notary last signed a commit */
   char last_sign_result[16]; /* ok, current, failed or skipped */
   int64_t last_compare;      /* when the device was last compared with its state */
@@ -174,6 +188,30 @@ tig_node *agent_diff(const tig_node *state_items, const tig_node *observed);
 /* as agent_diff; without include_docker, stacks and containers are not compared */
 tig_node *agent_diff_with(const tig_node *state_items, const tig_node *observed, int include_docker);
 
+/* http.c: requests through curl. A request's files are kept in a directory only the agent can read. */
+typedef struct agent_http_files {
+  char base[AGENT_PATH_MAX];            /* the text a request signs */
+  char signature[AGENT_PATH_MAX + 16];  /* ssh-keygen's signature of base */
+  char body[AGENT_PATH_MAX + 16];       /* what is sent */
+  char headers[AGENT_PATH_MAX + 16];    /* the reply's headers */
+  char reply[AGENT_PATH_MAX + 16];      /* the reply's body; missing if it had none */
+  char auth[AGENT_PATH_MAX + 16];       /* an Authorization header line, kept off curl's command line */
+} agent_http_files;
+
+int  agent_http_files_open(agent_http_files *files, const char *directory);
+void agent_http_files_remove(const agent_http_files *files);
+int  agent_write_file(const char *path, const char *first, const char *second);
+/* the value of the last header with this name (which includes its colon), e.g. "date:"; empty if there is none */
+void agent_http_header(const char *headers_path, const char *name, char *value, size_t value_size);
+/* signs request with the key in the namespace, as `ssh-keygen -Y sign` does, and writes the request and its signature
+   to files->body, which is how TiG Notary and the hub take a signed request */
+int  agent_sign_request(const char *key_path, const char *namespace_name, const agent_http_files *files,
+                        const char *request);
+/* sends files->body (if send_body) and files->auth (if send_auth); the reply goes to files->headers and files->reply.
+   Returns 0 with the HTTP status in *status, or -1 with why the server couldn't be reached in error. */
+int  agent_http(const char *method, const char *url, const char *content_type, int send_body, int send_auth,
+                const agent_http_files *files, int timeout_seconds, long *status, char *error, size_t error_size);
+
 /* notary.c: signature tags from TiG Notary (COMMITS.md, "Signing"). Signing is best effort: a commit that couldn't be
    signed is signed at the next sync, since a signature covers all earlier history. */
 typedef enum agent_sign_result {
@@ -197,9 +235,38 @@ int agent_notary_url_ok(const char *url);
 /* whether text is an Internet hostname, such as an issuer */
 int agent_hostname_ok(const char *text);
 
+/* hub.c: the TiG hub (tig-hub docs/API.md). A device is linked to a hub account by its device key, through the device
+   authorisation grant; the link is kept in <data_dir>/hub/link, beside the repository it's about. */
+typedef struct agent_hub_link {
+  char url[256];    /* e.g. https://hub.tigdb.org, with no trailing slash */
+  char entity[64];  /* e_ and 26 Crockford base32 characters */
+  char account[64]; /* a_ and 26 Crockford base32 characters */
+  int pending;      /* key enrolled, repository not yet created or confirmed */
+} agent_hub_link;
+
+/* 1 for a saved link (including pending), 0 for none, -1 if the link can't be read */
+int  agent_hub_load(const agent_config *config, agent_hub_link *link);
+int  agent_hub_git_url(const agent_hub_link *link, char *out, size_t out_size);
+int  agent_hub_page_url(const agent_hub_link *link, char *out, size_t out_size);
+/* whether text is an entity or account ID: the prefix and 26 Crockford base32 characters */
+int  agent_hub_id_ok(const char *text, const char *prefix);
+/* "Basic " and the base64 of "tig:<token>", as the hub's Git takes a token */
+int  agent_hub_basic_auth(const char *token, char *out, size_t out_size);
+/* pushes to the hub, if this device is linked to one; the reason for a failed or rejected push goes in reason */
+agent_push_result agent_hub_push(const agent_config *config, char *reason, size_t reason_size);
+/* tig-agent link [URL] and tig-agent unlink; each returns an exit code */
+int  agent_hub_link_command(const agent_config *config, const char *url);
+int  agent_hub_unlink_command(const agent_config *config);
+
 /* sync.c */
 int               agent_configure_remote(const agent_config *config);
-agent_push_result agent_push(const agent_config *config);
+/* makes the repository's remote of that name point at url, or removes it when url is empty */
+int               agent_set_git_remote(const char *repository_path, const char *name, const char *url);
+agent_push_result agent_push(const agent_config *config, char *reason, size_t reason_size);
+/* pushes HEAD to main and the signature tags to a remote, fast-forward only. Hub rejections are told apart from
+   pushes the hub couldn't check (tig-hub: error), which are failures to retry. */
+agent_push_result agent_git_push(const char *repository_path, const char *remote, const char *label,
+                                 const char *const *env, char *reason, size_t reason_size);
 
 /* status.c */
 int agent_status_load(const agent_config *config, agent_status *status);

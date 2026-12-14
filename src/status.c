@@ -6,9 +6,29 @@
 #include <string.h>
 #include <time.h>
 
+/* a line's value after name, to the end of the line, which may hold spaces */
+static int agent_status_text(const char *line, const char *name, char *out, size_t out_size) {
+  size_t length = strlen(name);
+
+  if (strncmp(line, name, length) != 0) {
+    return 0;
+  }
+  snprintf(out, out_size, "%.*s", (int)strcspn(line + length, "\r\n"), line + length);
+  return 1;
+}
+
+/* one line of text for the status file */
+static void agent_status_line(char *text) {
+  for (; *text != '\0'; ++text) {
+    if (*text == '\n' || *text == '\r') {
+      *text = ' ';
+    }
+  }
+}
+
 int agent_status_load(const agent_config *config, agent_status *status) {
   char path[AGENT_PATH_MAX];
-  char line[256];
+  char line[512];
   FILE *file;
 
   memset(status, 0, sizeof(*status));
@@ -28,10 +48,20 @@ int agent_status_load(const agent_config *config, agent_status *status) {
     } else if (sscanf(line, "last_commit=%lld", &value) == 1) {
       status->last_commit = value;
     } else if (sscanf(line, "last_push_attempt=%lld", &value) == 1) {
-      status->last_push_attempt = value;
+      status->remote.last_attempt = value;
     } else if (sscanf(line, "last_push=%lld", &value) == 1) {
-      status->last_push = value;
-    } else if (sscanf(line, "last_push_result=%15s", status->last_push_result) == 1) {
+      status->remote.last_push = value;
+    } else if (sscanf(line, "last_push_result=%15s", status->remote.result) == 1) {
+      /* read */
+    } else if (agent_status_text(line, "push_reason=", status->remote.reason, sizeof(status->remote.reason))) {
+      /* read */
+    } else if (sscanf(line, "hub_push_attempt=%lld", &value) == 1) {
+      status->hub.last_attempt = value;
+    } else if (sscanf(line, "hub_push=%lld", &value) == 1) {
+      status->hub.last_push = value;
+    } else if (sscanf(line, "hub_push_result=%15s", status->hub.result) == 1) {
+      /* read */
+    } else if (agent_status_text(line, "hub_push_reason=", status->hub.reason, sizeof(status->hub.reason))) {
       /* read */
     } else if (sscanf(line, "last_sign=%lld", &value) == 1) {
       status->last_sign = value;
@@ -53,8 +83,12 @@ int agent_status_load(const agent_config *config, agent_status *status) {
 int agent_status_save(const agent_config *config, const agent_status *status) {
   char path[AGENT_PATH_MAX];
   char temporary[AGENT_PATH_MAX];
+  agent_push_status remote = status->remote;
+  agent_push_status hub = status->hub;
   FILE *file;
 
+  agent_status_line(remote.reason);
+  agent_status_line(hub.reason);
   if (agent_path(path, sizeof(path), config, "agent.status") != 0 ||
       agent_path(temporary, sizeof(temporary), config, "agent.status.tmp") != 0) {
     return -1;
@@ -66,8 +100,11 @@ int agent_status_save(const agent_config *config, const agent_status *status) {
     return -1;
   }
   fprintf(file, "last_sample=%lld\nlast_commit=%lld\nlast_push_attempt=%lld\nlast_push=%lld\nlast_push_result=%s\n",
-          (long long)status->last_sample, (long long)status->last_commit, (long long)status->last_push_attempt,
-          (long long)status->last_push, status->last_push_result);
+          (long long)status->last_sample, (long long)status->last_commit, (long long)remote.last_attempt,
+          (long long)remote.last_push, remote.result);
+  fprintf(file, "push_reason=%s\n", remote.reason);
+  fprintf(file, "hub_push_attempt=%lld\nhub_push=%lld\nhub_push_result=%s\nhub_push_reason=%s\n",
+          (long long)hub.last_attempt, (long long)hub.last_push, hub.result, hub.reason);
   fprintf(file, "last_compare=%lld\nlast_compare_boot=%s\ndocker_baseline=%d\n", (long long)status->last_compare,
           status->last_compare_boot, status->docker_baseline);
   fprintf(file, "last_sign=%lld\nlast_sign_result=%s\n", (long long)status->last_sign, status->last_sign_result);
@@ -102,6 +139,17 @@ static void agent_print_file(const char *label, const char *path) {
   printf("%-14s%s", label, line);
 }
 
+static void agent_print_push(const char *result_label, const char *reason_label, const agent_push_status *push) {
+  if (push->result[0] == '\0' || strcmp(push->result, "skipped") == 0) {
+    return;
+  }
+  printf("%-14s%s%s\n", result_label, push->result,
+         strcmp(push->result, "rejected") == 0 ? " (paused: run `tig-agent push` once resolved)" : "");
+  if (push->reason[0] != '\0') {
+    printf("%-14s%s\n", reason_label, push->reason);
+  }
+}
+
 /* exits non-zero only when the agent can't work at all, so it doubles as the updater's health check */
 int agent_status_print(const agent_config *config) {
   char repository_path[AGENT_PATH_MAX];
@@ -109,7 +157,9 @@ int agent_status_print(const agent_config *config) {
   char head[512];
   agent_status status;
   agent_device device;
+  agent_hub_link link;
   int have_device;
+  int linked;
   tig_repository *repository;
 
   if (agent_path(repository_path, sizeof(repository_path), config, "repository") != 0 ||
@@ -122,6 +172,7 @@ int agent_status_print(const agent_config *config) {
   }
   tig_repository_close(repository);
   have_device = agent_device_load(config, &device) == 0;
+  linked = agent_hub_load(config, &link);
   agent_status_load(config, &status);
 
   {
@@ -142,15 +193,29 @@ int agent_status_print(const agent_config *config) {
   }
   printf("%-14s%s\n", "repository", repository_path);
   printf("%-14s%s", "head", head);
-  printf("%-14s%s\n", "remote", config->remote[0] != '\0' ? config->remote : "(none, kept local)");
+  printf("%-14s%s\n", "remote",
+         config->remote[0] != '\0' ? config->remote : (linked > 0 ? "(none)" : "(none, kept local)"));
+  if (config->remote[0] != '\0') {
+    agent_print_time("last push", status.remote.last_push);
+  }
+  if (config->remote[0] != '\0') {
+    agent_print_push("push result", "push reason", &status.remote);
+  }
+  if (linked > 0 && link.pending) {
+    printf("%-14s%s (pending, run tig-agent link to resume or tig-agent unlink to cancel)\n", "hub", link.url);
+  } else if (linked > 0) {
+    char page[512];
+
+    agent_hub_page_url(&link, page, sizeof(page));
+    printf("%-14s%s\n", "hub", page);
+    agent_print_time("hub push", status.hub.last_push);
+    agent_print_push("hub result", "hub reason", &status.hub);
+  } else {
+    printf("%-14s%s\n", "hub", linked < 0 ? "(the link can't be read: run tig-agent unlink)" : "(not linked: see tig-agent link)");
+  }
   agent_print_time("last sample", status.last_sample);
   agent_print_time("last compare", status.last_compare);
   agent_print_time("last commit", status.last_commit);
-  agent_print_time("last push", status.last_push);
-  if (status.last_push_result[0] != '\0') {
-    printf("%-14s%s%s\n", "push result", status.last_push_result,
-           strcmp(status.last_push_result, "rejected") == 0 ? " (paused: run `tig-agent push` once resolved)" : "");
-  }
   if (config->notary[0] != '\0') {
     printf("%-14s%s (issuer %s)\n", "notary", config->notary, config->issuer);
     agent_print_time("last sign", status.last_sign);
@@ -159,6 +224,9 @@ int agent_status_print(const agent_config *config) {
     }
   }
   printf("%-14s%s\n", "device", have_device ? device.fingerprint : "(missing: run tig-agent init)");
-  agent_print_file("deploy key", key_path);
+  /* the deploy key is only for a plain Git remote; the hub takes the device key */
+  if (config->remote[0] != '\0' || linked <= 0) {
+    agent_print_file("deploy key", key_path);
+  }
   return AGENT_EXIT_OK;
 }
