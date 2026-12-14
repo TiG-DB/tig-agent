@@ -22,4 +22,9 @@ if [ "$1" = configure ]; then
     systemctl restart tig-agentd.service
     systemctl start tig-agent-update.timer
   fi
+
+  # on a first install, say how to back the repository up
+  if [ -z "${2:-}" ]; then
+    echo "tig-agent is recording into /var/lib/tig/repository. To push it to a TiG hub, run: sudo -u tig tig-agent link"
+  fi
 fi

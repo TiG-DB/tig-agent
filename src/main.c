@@ -4,10 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef TIG_AGENT_VERSION
-#define TIG_AGENT_VERSION "0.0.0"
-#endif
-
 static void agent_usage(FILE *out) {
   fputs("usage: tig-agent [--config PATH] COMMAND\n"
         "\n"
@@ -17,8 +13,11 @@ static void agent_usage(FILE *out) {
         "  init      create the data directory, TiG repository, device key and deploy key, and record the device\n"
         "  collect   sample telemetry once\n"
         "  commit    record changes to the device, then commit them and readings sampled since the last commit\n"
-        "  push      commit, then push to the configured remote (resumes after a rejected push)\n"
-        "  status    show the repository, recent activity, device and deploy key\n"
+        "  push      commit, then push to the configured remote and the linked hub (resumes after a rejected push)\n"
+        "  link [URL]\n"
+        "            link this machine to an account on a TiG hub, " AGENT_DEFAULT_HUB " by default, and push to it\n"
+        "  unlink    stop pushing to the hub and take this machine's key off the account\n"
+        "  status    show the repository, where it is pushed, recent activity, device and deploy key\n"
         "  daemon    sample, commit and push on the configured intervals\n"
         "  version   show the version\n"
         "\n"
@@ -35,7 +34,7 @@ static void agent_print_version(void) {
   printf("tig-agent %s (libtig %s, libgit2 %d.%d.%d)\n", TIG_AGENT_VERSION, tig_version(), major, minor, revision);
 }
 
-static int agent_command(const char *command, const agent_config *config) {
+static int agent_command(const char *command, const char *argument, const agent_config *config) {
   if (strcmp(command, "init") == 0) {
     /* records the device straight away: its initial state, discovery and boot */
     if (agent_setup(config) != 0 || agent_commit(config) != 0) {
@@ -51,6 +50,12 @@ static int agent_command(const char *command, const agent_config *config) {
   }
   if (strcmp(command, "push") == 0) {
     return agent_sync(config, 1);
+  }
+  if (strcmp(command, "link") == 0) {
+    return agent_hub_link_command(config, argument);
+  }
+  if (strcmp(command, "unlink") == 0) {
+    return agent_hub_unlink_command(config);
   }
   if (strcmp(command, "status") == 0) {
     return agent_status_print(config);
@@ -68,6 +73,7 @@ static int agent_command(const char *command, const agent_config *config) {
 int main(int argc, char **argv) {
   const char *config_path = getenv("TIG_AGENT_CONFIG");
   const char *command = 0;
+  const char *argument = 0;
   agent_config config;
   int result;
   int i;
@@ -84,6 +90,8 @@ int main(int argc, char **argv) {
       command = "version";
     } else if (argv[i][0] != '-' && command == 0) {
       command = argv[i];
+    } else if (argv[i][0] != '-' && argument == 0 && strcmp(command, "link") == 0) {
+      argument = argv[i];
     } else {
       agent_usage(stderr);
       return AGENT_EXIT_USAGE;
@@ -107,7 +115,7 @@ int main(int argc, char **argv) {
     result = AGENT_EXIT_OK;
   } else {
     agent_config_defaults(&config);
-    result = agent_config_load(&config, config_path) == 0 ? agent_command(command, &config) : AGENT_EXIT_ERROR;
+    result = agent_config_load(&config, config_path) == 0 ? agent_command(command, argument, &config) : AGENT_EXIT_ERROR;
   }
 
   tig_shutdown();

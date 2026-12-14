@@ -58,6 +58,8 @@ add_library(
   src/device.c
   src/docker.c
   src/docker_versions.c
+  src/http.c
+  src/hub.c
   src/inventory.c
   src/record.c
   src/sha256.c
@@ -96,6 +98,11 @@ if(TIG_AGENT_BUILD_TESTS)
   target_compile_definitions(tig-agent-notary-test PRIVATE _DEFAULT_SOURCE)
   add_test(NAME tig-agent-notary-test COMMAND tig-agent-notary-test)
 
+  add_executable(tig-agent-hub-test tests/hub_test.c)
+  target_link_libraries(tig-agent-hub-test PRIVATE tig-agent-core)
+  target_compile_definitions(tig-agent-hub-test PRIVATE _DEFAULT_SOURCE)
+  add_test(NAME tig-agent-hub-test COMMAND tig-agent-hub-test)
+
   add_executable(tig-agent-docker-test tests/docker_test.c)
   target_link_libraries(tig-agent-docker-test PRIVATE tig-agent-core)
   target_compile_definitions(tig-agent-docker-test PRIVATE _DEFAULT_SOURCE)
@@ -112,6 +119,12 @@ if(TIG_AGENT_BUILD_TESTS)
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end_notary.sh" "$<TARGET_FILE:tig-agent>"
   )
   set_tests_properties(tig-agent-end-to-end-notary PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_test(
+    NAME tig-agent-end-to-end-hub
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end_hub.sh" "$<TARGET_FILE:tig-agent>"
+  )
+  set_tests_properties(tig-agent-end-to-end-hub PROPERTIES SKIP_RETURN_CODE 77)
 
   add_test(
     NAME tig-agent-end-to-end
