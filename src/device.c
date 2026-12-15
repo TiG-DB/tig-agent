@@ -1,5 +1,5 @@
-/* The device key, which signs every commit (COMMITS.md, "Device keys"). It is separate from the deploy key:
-   the deploy key is registered with a Git host and may be replaced, while the device key is the device's
+/* The signing key, which signs every commit (COMMITS.md, "Signing keys"). It is separate from the deploy key:
+   the deploy key is registered with a Git host and may be replaced, while the signing key is the device's
    permanent, pseudonymous identity in its repository. Signing runs ssh-keygen, so libtig needs no crypto. */
 #include "agent.h"
 
@@ -18,7 +18,7 @@ int agent_create_device_key(const char *path) {
     agent_log_error("ssh-keygen failed: %s", output);
     return -1;
   }
-  agent_log_info("created device key %s.pub", path);
+  agent_log_info("created signing key %s.pub", path);
   return 0;
 }
 
@@ -116,7 +116,7 @@ int agent_device_load(const agent_config *config, agent_device *device) {
 
   /* "ssh-ed25519 AAAA... comment": the allowed signers line takes the type and key, without the comment */
   if (agent_read_file(public_path, public_line, sizeof(public_line)) <= 0) {
-    agent_log_error("cannot read the device key %s (run tig-agent init first)", public_path);
+    agent_log_error("cannot read the signing key %s (run tig-agent init first)", public_path);
     return -1;
   }
   type_length = strcspn(public_line, " ");

@@ -102,7 +102,7 @@ run push
 grep -q "|tig-agent [0-9]" "$hub/codes.log" || fail "the hub was not told which client asked"
 [ "$(cut -d'|' -f1 "$hub/codes.log" | tail -1)" = "$(uname -n | cut -d. -f1)" ] || fail "the label is not the machine's name"
 grep -q ' tig-agent/[0-9]' "$hub/requests.log" || fail "requests did not say which agent made them"
-grep -q "^$fingerprint " "$hub/enrolled" || fail "the device key was not enrolled"
+grep -q "^$fingerprint " "$hub/enrolled" || fail "the signing key was not enrolled"
 
 # the token goes with each Git request, and is never kept in the repository's configuration
 grep -qx none "$hub/auth.log" && fail "a Git request went without a token"

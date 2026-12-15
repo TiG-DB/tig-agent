@@ -78,7 +78,7 @@ verify "$tag"
 [ "$(git -C "$work/remote.git" rev-parse "$tag^{commit}")" = "$(git -C "$repository" rev-parse HEAD)" ] ||
   fail "the signature is not of the latest commit"
 git -C "$work/remote.git" cat-file -p "$tag" | grep -qx "Device: $(ssh-keygen -l -E sha256 -f "$work/data/keys/device_ed25519.pub" | cut -d' ' -f2)" ||
-  fail "the signature is not for the device key"
+  fail "the signature is not for the signing key"
 
 # nothing new to sign: the notary isn't asked
 run push 2>/dev/null

@@ -224,7 +224,7 @@ int agent_status_print(const agent_config *config) {
     }
   }
   printf("%-14s%s\n", "device", have_device ? device.fingerprint : "(missing: run tig-agent init)");
-  /* the deploy key is only for a plain Git remote; the hub takes the device key */
+  /* the deploy key is only for a plain Git remote; the hub takes the signing key */
   if (config->remote[0] != '\0' || linked <= 0) {
     agent_print_file("deploy key", key_path);
   }

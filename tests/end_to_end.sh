@@ -79,10 +79,10 @@ if [ -n "$boot_id" ]; then
   [ "$(boot_events)" -eq 1 ] || fail "the boot was recorded again"
 fi
 
-# every commit is signed by the device key, which the first commit lists in .tig/allowed_signers
+# every commit is signed by the signing key, which the first commit lists in .tig/allowed_signers
 signers=$work/data/repository/.tig/allowed_signers
 fingerprint=$(ssh-keygen -l -E sha256 -f "$work/data/keys/device_ed25519.pub" | cut -d' ' -f2)
-grep -qF "$fingerprint namespaces=\"git\" ssh-ed25519 " "$signers" || fail "allowed_signers does not list the device key"
+grep -qF "$fingerprint namespaces=\"git\" ssh-ed25519 " "$signers" || fail "allowed_signers does not list the signing key"
 git -C "$work/remote.git" show --format= --name-only "$(git -C "$work/remote.git" rev-list --max-parents=0 main)" |
   grep -qx .tig/allowed_signers || fail "the first commit does not add .tig/allowed_signers"
 unsigned=$(git -C "$work/remote.git" -c gpg.ssh.allowedSignersFile="$signers" log --format=%G? main | grep -cvx G || true)
@@ -111,7 +111,7 @@ grep -q 'rejected' "$work/push.err" || fail "rejected push not reported"
 [ "$(git -C "$work/remote.git" rev-parse main)" = "$diverged" ] || fail "the remote was overwritten"
 run status | grep -q '^push result *rejected' || fail "status does not show the rejected push"
 
-# a repository with unsigned history, as earlier agents made, gains the device key in a signed commit
+# a repository with unsigned history, as earlier agents made, gains the signing key in a signed commit
 legacy=$work/legacy/repository
 git init -q "$legacy"
 mkdir "$legacy/telemetry" && touch "$legacy/telemetry/.gitkeep"

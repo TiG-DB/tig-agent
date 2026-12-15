@@ -235,7 +235,7 @@ int agent_notary_url_ok(const char *url);
 /* whether text is an Internet hostname, such as an issuer */
 int agent_hostname_ok(const char *text);
 
-/* hub.c: the TiG hub (tig-hub docs/API.md). A device is linked to a hub account by its device key, through the device
+/* hub.c: the TiG hub (tig-hub docs/API.md). A device is linked to a hub account by its signing key, through the device
    authorisation grant; the link is kept in <data_dir>/hub/link, beside the repository it's about. */
 typedef struct agent_hub_link {
   char url[256];    /* e.g. https://hub.tigdb.org, with no trailing slash */

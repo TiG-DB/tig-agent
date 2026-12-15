@@ -4,7 +4,7 @@
 Usage: fake_hub.py <port file> <directory>
 
 It follows tig-hub's docs/API.md for what the agent uses: enrolment (the device authorisation grant), tokens signed by
-the device key, entities, removing a key, and Git over smart HTTP through `git http-backend` with a token as the
+the signing key, entities, removing a key, and Git over smart HTTP through `git http-backend` with a token as the
 password. It checks requests the way the hub does, but not commits' signatures. The directory holds what the test
 changes while it runs, and what it checks afterwards:
   decision      what the person does at /link: approve (the default), deny or expire. The first poll of each code is

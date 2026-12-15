@@ -10,7 +10,7 @@ static void agent_usage(FILE *out) {
         "Records this machine's timeline into a TiG repository.\n"
         "\n"
         "Commands:\n"
-        "  init      create the data directory, TiG repository, device key and deploy key, and record the device\n"
+        "  init      create the data directory, TiG repository, signing key and deploy key, and record the device\n"
         "  collect   sample telemetry once\n"
         "  commit    record changes to the device, then commit them and readings sampled since the last commit\n"
         "  push      commit, then push to the configured remote and the linked hub (resumes after a rejected push)\n"

@@ -1,4 +1,4 @@
-/* The TiG hub (tig-hub docs/API.md): linking this device to a hub account, and pushing to it. The device key that signs
+/* The TiG hub (tig-hub docs/API.md): linking this device to a hub account, and pushing to it. The signing key that signs
    commits also signs the hub's token requests, so there is no deploy key to register and no password: `tig-agent link`
    enrols the key through the device authorisation grant (RFC 8628), and each push gets a token of a few minutes. Like
    notary.c it runs ssh-keygen, curl and git, so libtig needs none of it. */
@@ -23,7 +23,7 @@
 typedef enum agent_hub_result {
   AGENT_HUB_OK,
   AGENT_HUB_FAILED,
-  AGENT_HUB_NOT_ENROLLED, /* the device key isn't on any account */
+  AGENT_HUB_NOT_ENROLLED, /* the signing key isn't on any account */
   AGENT_HUB_NOT_FOUND     /* the entity isn't on the key's account */
 } agent_hub_result;
 
@@ -258,7 +258,7 @@ static int agent_hub_call(const char *directory, const char *method, const char 
   return result;
 }
 
-/* a token for scope (api, pull or push; entity is for pull and push), from a request signed by the device key
+/* a token for scope (api, pull or push; entity is for pull and push), from a request signed by the signing key
    (API.md, "Tokens"). A 422 means the device's clock is out, so the request is made again once, with the time from
    the hub's Date header, as with the notary. */
 static agent_hub_result agent_hub_token(const char *directory, const agent_device *device, const char *url,
@@ -366,7 +366,7 @@ static void agent_machine_name(char *out, size_t out_size) {
   snprintf(out, out_size, "%s", length > 0 ? host : "Linux machine");
 }
 
-/* enrols the device key on an account: asks for a code, shows where to approve it, and waits until someone does
+/* enrols the signing key on an account: asks for a code, shows where to approve it, and waits until someone does
    (API.md, "Enrolment"). The account goes in account. */
 static int agent_hub_enrol(const char *directory, const agent_device *device, const char *url, const char *name,
                            char *account, size_t account_size) {
@@ -788,7 +788,7 @@ int agent_hub_unlink_command(const agent_config *config) {
     return AGENT_EXIT_ERROR;
   }
 
-  /* takes the device's key off the account, so the hub gives it no more tokens; a link that can't be read is still
+  /* takes the device's signing key off the account, so the hub gives it no more tokens; a link that can't be read is still
      removed, as there is no account to ask */
   if (linked > 0 && agent_device_load(config, &device) == 0) {
     agent_hub_result got = agent_hub_token(directory, &device, link.url, "api", 0, token, sizeof(token), reason,

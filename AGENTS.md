@@ -28,7 +28,7 @@ to a commit on its `main` branch when adopting library changes.
 
 ## Recording and sync
 
-Keep collection and signed commits working offline. Keep private keys outside the repository. The device key
+Keep collection and signed commits working offline. Keep private keys outside the repository. The signing key
 signs commits and authenticates hub and notary requests. The separate deploy key is for SSH remotes.
 
 Push `main` fast-forward only and preserve existing `tig/sig/` tags. A rejection pauses only that destination
